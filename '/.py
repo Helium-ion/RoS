@@ -26,14 +26,14 @@ def fout(x):
     print("\x1B[0m",end="",flush=False)
     return print
 
-with open("./.+", "rb") as f:
+with open(".+", "rb") as f:
     while b:=f.read(8):
         a,=struct.unpack("<Q",b)
         fout(a)(f"{a}\n")
 
 if __name__=="__main__":
     p={}
-    with open("./.!", "rb") as f:
+    with open(".!", "rb") as f:
         while b:=f.read(16):
             k,v=struct.unpack("<QQ",b)
             p[k]=v
