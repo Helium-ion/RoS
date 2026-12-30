@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <meta name="description" content="shapez.io RoS 模组图形查看器：可视化编辑、短代码互转与随机图形。">
+    <title>Shape Viewer · RoS</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1322'/%3E%3Crect x='9' y='9' width='21' height='21' rx='4' fill='%23ff666a'/%3E%3Crect x='34' y='9' width='21' height='21' rx='4' fill='%2378ff66'/%3E%3Crect x='9' y='34' width='21' height='21' rx='4' fill='%2366a7ff'/%3E%3Crect x='34' y='34' width='21' height='21' rx='4' fill='%23fcf52a'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+</head>
+<body>
+    <div class="backdrop" aria-hidden="true">
+        <span class="glow glow-a"></span>
+        <span class="glow glow-b"></span>
+        <span class="grid-lines"></span>
+    </div>
+
+    <header class="site-header">
+        <div class="brand">
+            <div class="brand-mark" aria-hidden="true">
+                <span style="--c:#ff666a"></span>
+                <span style="--c:#78ff66"></span>
+                <span style="--c:#66a7ff"></span>
+                <span style="--c:#fcf52a"></span>
+            </div>
+            <div class="brand-copy">
+                <span class="eyebrow">shapez.io · RoS Mod</span>
+                <h1>图形查看器 <small>Shape Viewer</small></h1>
+            </div>
+        </div>
+        <nav class="header-links" aria-label="相关链接">
+            <a class="ghost-link" href="https://viewer.shapez.io" target="_blank" rel="noopener noreferrer">原版 Viewer <span aria-hidden="true">↗</span></a>
+            <a class="ghost-link" href="https://shapez.io" target="_blank" rel="noopener noreferrer">shapez.io <span aria-hidden="true">↗</span></a>
+        </nav>
+    </header>
+
+    <main class="page-shell">
+        <p class="intro">
+            查看、绘制并转换 <strong>RoS 16 格图形</strong>与<strong>原版 shapez 图形</strong>。
+            输入短代码即可预览，也可以直接在画布上点选编辑。
+        </p>
+
+        <div class="workspace">
+            <section class="panel editor-panel" aria-labelledby="editorTitle">
+                <div class="panel-heading">
+                    <div>
+                        <span class="section-kicker">Editor</span>
+                        <h2 id="editorTitle">可视化编辑</h2>
+                    </div>
+                    <div class="mode-switch" role="tablist" aria-label="图形格式">
+                        <button type="button" id="modeGrid" class="mode-btn is-active" role="tab" aria-selected="true" data-mode="grid16">RoS 16 格</button>
+                        <button type="button" id="modeClassic" class="mode-btn" role="tab" aria-selected="false" data-mode="classic">原版 shapez</button>
+                    </div>
+                </div>
+
+                <div class="code-field">
+                    <div class="field-topline">
+                        <label for="codeInput">短代码</label>
+                        <span class="field-hint">输入或粘贴，自动识别格式</span>
+                    </div>
+                    <textarea id="codeInput" rows="2" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" aria-describedby="codeStatus" placeholder="例如 uuuuuuuuuuuuuuuu 或 CuCuCuCu"></textarea>
+                    <div id="codeStatus" class="code-status" role="status" aria-live="polite"></div>
+                </div>
+
+                <div id="gridEditor" class="editor-pane">
+                    <div class="editor-toolbar">
+                        <div>
+                            <span class="mini-label">颜色</span>
+                            <div id="gridColorPalette" class="palette color-palette" role="group" aria-label="选择要绘制的颜色"></div>
+                        </div>
+                        <div class="editor-quick-actions">
+                            <button type="button" id="fillGridBtn" class="mini-btn" title="用当前颜色填满全部 16 格">填满全部</button>
+                            <button type="button" id="clearGridBtn" class="mini-btn" title="将全部格子设为无色 u">全部无色</button>
+                        </div>
+                    </div>
+                    <div class="grid-editor-layout">
+                        <div id="gridCells" class="grid-cells" role="group" aria-label="RoS 4×4 图形编辑器"></div>
+                        <div class="editor-note">
+                            <h3>16 格颜色</h3>
+                            <p>每个小格都是新 SubShape 的 R 形方块，只需决定颜色。</p>
+                            <p>短码按<strong>从上到下、从左到右</strong>读取，每格一个颜色码。</p>
+                            <p class="note-muted">按住并拖动可以连续上色。</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="classicEditor" class="editor-pane" hidden>
+                    <div class="classic-layer-row">
+                        <div class="layer-tabs-wrap">
+                            <span class="mini-label">图层（从底到顶）</span>
+                            <div id="layerTabs" class="layer-tabs" role="tablist" aria-label="选择图层"></div>
+                        </div>
+                        <div class="layer-actions">
+                            <button type="button" id="addLayerBtn" class="mini-btn" title="添加一层（最多 4 层）">＋ 图层</button>
+                            <button type="button" id="removeLayerBtn" class="mini-btn" title="删除当前图层">－ 图层</button>
+                        </div>
+                    </div>
+
+                    <div class="classic-palettes">
+                        <div>
+                            <span class="mini-label">图形</span>
+                            <div id="shapePalette" class="palette shape-palette" role="group" aria-label="选择象限图形"></div>
+                        </div>
+                        <div>
+                            <span class="mini-label">颜色</span>
+                            <div id="classicColorPalette" class="palette color-palette" role="group" aria-label="选择象限颜色"></div>
+                        </div>
+                    </div>
+
+                    <div class="classic-editor-layout">
+                        <div id="quadrantGrid" class="quadrant-grid" role="group" aria-label="原版 2×2 象限编辑器"></div>
+                        <div class="editor-note">
+                            <h3>原版象限</h3>
+                            <p>每层分为 4 个象限，短码顺序为<strong>右上 → 右下 → 左下 → 左上</strong>。</p>
+                            <p>每象限写作“形状码 + 颜色码”，空象限写作 <code>--</code>；最多 4 层，用 <code>:</code> 分隔。</p>
+                            <p class="note-muted">点击象限即可应用当前选择的图形与颜色。</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="examples-row">
+                    <span class="mini-label">示例</span>
+                    <div id="examples" class="example-chips">
+                        <button type="button" class="example-chip" data-example="uuuuuuuuuuuuuuuu">RoS 全无色</button>
+                        <button type="button" class="example-chip" data-example="rrrryyyygggguuuu">RoS 四行</button>
+                        <button type="button" class="example-chip" data-example="CuCuCuCu">原版 圆形</button>
+                        <button type="button" class="example-chip" data-example="RuCw--Cw:----Ru--">原版 两层</button>
+                    </div>
+                </div>
+
+                <div class="action-row">
+                    <button type="button" id="randomBtn" class="btn btn-primary">
+                        <span class="dice" aria-hidden="true">⚄</span>
+                        来一个随机图形
+                    </button>
+                    <button type="button" id="copyBtn" class="btn btn-secondary">复制短码</button>
+                    <button type="button" id="copyLinkBtn" class="btn btn-secondary">复制分享链接</button>
+                    <button type="button" id="downloadBtn" class="btn btn-secondary">下载 PNG</button>
+                </div>
+            </section>
+
+            <section class="panel preview-panel" aria-labelledby="previewTitle">
+                <div class="panel-heading">
+                    <div>
+                        <span class="section-kicker">Preview</span>
+                        <h2 id="previewTitle">图形预览</h2>
+                    </div>
+                    <span id="formatBadge" class="format-badge">RoS 16 格</span>
+                </div>
+
+                <div id="previewStage" class="preview-stage">
+                    <canvas id="previewCanvas" width="640" height="640" role="img" aria-label="图形预览画布"></canvas>
+                    <span class="corner-mark corner-top-left" aria-hidden="true"></span>
+                    <span class="corner-mark corner-bottom-right" aria-hidden="true"></span>
+                </div>
+
+                <div class="preview-meta">
+                    <span id="detailBadge" class="meta-chip">16 个颜色格</span>
+                    <span id="lengthBadge" class="meta-chip">16 字符</span>
+                    <span class="meta-chip meta-soft">实时同步</span>
+                </div>
+
+                <div class="preview-caption">
+                    <span class="legend-dot"></span>
+                    <span id="previewCaption">颜色与图形与游戏内渲染保持同一套配色。</span>
+                </div>
+            </section>
+        </div>
+
+        <section class="help-grid" aria-label="格式说明">
+            <article class="help-card">
+                <span class="help-number">01</span>
+                <h3>RoS 16 格格式</h3>
+                <p>正好 16 个<strong>小写颜色码</strong>，没有形状码。按行优先排列：第一行 4 格之后是第二行，从上到下、从左到右。</p>
+                <ul class="code-list">
+                    <li><code>uuuuuuuuuuuuuuuu</code><span>16 格无色</span></li>
+                    <li><code>rrrruuuugggguuuu</code><span>第 1、3 行上色</span></li>
+                    <li><code>rgbypcwuuuuuuuuu</code><span>前两行八色</span></li>
+                </ul>
+            </article>
+            <article class="help-card">
+                <span class="help-number">02</span>
+                <h3>原版 shapez 格式</h3>
+                <p>最多 4 层，每层 8 个字符。按<strong>右上、右下、左下、左上</strong>排列 4 个象限，每象限是“形状码 + 颜色码”，空象限为 <code>--</code>。层与层之间用 <code>:</code> 分隔，从底层开始。</p>
+                <div class="shape-key-row">
+                    <span><code>R</code> 方块</span><span><code>C</code> 圆形</span><span><code>S</code> 星形</span><span><code>W</code> 风车</span>
+                </div>
+                <ul class="code-list">
+                    <li><code>CuCuCuCu</code><span>单层四个无色圆</span></li>
+                    <li><code>RuCw--Cw:----Ru--</code><span>两层混合图形</span></li>
+                </ul>
+            </article>
+            <article class="help-card">
+                <span class="help-number">03</span>
+                <h3>颜色码</h3>
+                <p>两种格式共用同一套颜色；点击颜色即可在编辑器中作为画笔。</p>
+                <div id="legendColors" class="legend-colors" aria-label="颜色代码表"></div>
+                <p class="help-tip">提示：本页所有运算都在浏览器本地完成，可以直接静态托管，不需要后端。</p>
+            </article>
+        </section>
+
+        <footer class="site-footer">
+            <span>Shape Viewer · RoS</span>
+            <span class="footer-sep">/</span>
+            <span>离线可用 · 无追踪 · 所有数据仅保存在当前页面</span>
+        </footer>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <noscript><div class="noscript">此页面需要启用 JavaScript 才能编辑和预览图形。</div></noscript>
+</body>
+</html>
