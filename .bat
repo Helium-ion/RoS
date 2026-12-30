@@ -1,0 +1,1 @@
+terser .js --output .min.js --compress drop_console=true --mangle

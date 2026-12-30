@@ -30,7 +30,8 @@ def fout(x):
 with open(".+", "rb") as f:
     while b:=f.read(8):
         a,=struct.unpack("<Q",b)
-        fout(a)(f"{a}\n")
+        # fout(a)(f"{a}\n",flush=False)
+    print()
 
 if __name__=="__main__":
     p={}

@@ -211,15 +211,15 @@ inline namespace shapez{
                 &shape::fxr,
                 &shape::fxl,
                 &shape::fxd,
-                &shape::fxu,
+                &shape::fxu
             #ifdef USING_COLOR_R
-                &shape::wrapper<operations,color_r>...,
+                ,&shape::wrapper<operations,color_r>...
             #endif
             #ifdef USING_COLOR_G
-                &shape::wrapper<operations,color_g>...,
+                ,&shape::wrapper<operations,color_g>...
             #endif
             #ifdef USING_COLOR_B
-                &shape::wrapper<operations,color_b>...
+                ,&shape::wrapper<operations,color_b>...
             #endif
             };
         }.operator()<&shape::pnl,&shape::pnr,&shape::pnd,&shape::pnu,&shape::pnx,&shape::pny>();

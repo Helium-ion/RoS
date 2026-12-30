@@ -4,513 +4,13 @@ const METADATA = {
     website: "占位符",
     author: "硝酸饮料",
     name: "RoS",
-    version: "1.0",
+    version: "1",
     id: "RoS",
-    description: "为游戏增加独特的图形与制做流程，与 DeepSeek-V4.1-Flash 共同完成。",
+    description: "为游戏增加独特的图形与制做流程，与 DeepSeek-V4.1-Flash 1214 共同完成。",
     minimumGameVersion: ">=1.5.0"
 };
 
-// ============================================================================
-// 以下为新增代码：关卡数组、关卡奖励解锁、蓝图图形与自由模式随机目标
-//
-// 一、关卡数组使用说明
-//   * ROS_LEVEL_DEFINITIONS 每一项就是游戏消费的一个 LevelDefinition，字段与原版一致：
-//       shape          目标图形的 16 位短码；
-//       required       数量模式的交付个数；速度模式表示“每秒需求”；
-//       reward         原版 enumHubGoalRewards 中的解锁奖励键，或下面新注册的 ROS_REWARD_*；
-//       throughputOnly false=数量关卡，true=速度关卡（原版字段名）。
-//     调整关卡设计时直接改这一项数组：形状、数量、速度/数量类型、奖励都可以改。
-//   * 前 25 项逐项照抄原版 STANDALONE_LEVELS 的图形、需求、奖励与类型（国际版/非中国
-//     特殊形状的那一支）。其中 cutter/rotater/painter/mixer/stacker/virtual_processing
-//     等奖励仍指向已被工具栏隐藏的原版机器——按要求先保留原版奖励键，后续根据测试
-//     决定是否改挂到新机器上；不要因为“机器已隐藏”就把这些奖励从数组里删掉。
-//   * 原版第 26 项是 reward_freeplay。现在改为第 26～33 项依次解锁八个之前新增的
-//     机器/变体：循环移位器、模拟循环移位器、行列上色器（默认+镜像）、双面上色器、
-//     模拟行列上色器、扩散器、模拟扩散器、颜色分析器。
-//   * 第 26 项起的目标图形先用 uuuuuuuuuuuuuuuu 占位；数量/速度类型暂填数量模式，
-//     required=50000 只是占位值，之后按实测节奏调整。数组结束后的关卡进入自由模式，
-//     自由模式目标由下方算法生成、速度固定 16 图形/秒，不再需要逐项写进数组。
-//   * 蓝图消耗图形独立放在 ROS_BLUEPRINT_SHAPE 变量中，单独注释，避免混进关卡数组。
-//
-// 二、奖励与解锁
-//   * 八个新奖励键同时注册到 enumHubGoalRewards（以及 enumHubGoalRewardsToContentUnlocked
-//     的解锁提示映射），并给 storyRewards 补齐中英文标题/描述，避免 HUDUnlockNotification
-//     读取 T.storyRewards[reward] 时为空。
-//   * 对应实体建筑的 getIsUnlocked 改为 hubGoals.isRewardUnlocked(新奖励)。
-//     行列上色器建筑在 base 或 double 任一奖励解锁后可见，其 getAvailableVariants
-//     只返回已解锁的 default/mirrored/double 变体。
-//     MetaVirtualProcessorBuilding 的三个新模拟变体各有独立奖励：
-//     getAvailableVariants 只返回已获得对应变体奖励的变体；尚未解锁任何新变体时，
-//     整个模拟处理器按钮由 getIsUnlocked 隐藏。原版奖励 reward_virtual_processing
-//     仍然存在，但不再绕过这几个新机器的解锁条件。
-//   * 新奖励只是先占住 26～33 关；具体关卡类型/需求/顺序都可以直接改数组和这里的
-//     奖励常量/解锁映射。
-//
-// 三、自由模式随机图形（超出数组长度的关卡）
-//   * 颜色按关卡数对 4 取模选择：
-//       2 mod 4：从红/绿/蓝取 1 种；
-//       0 mod 4：使用红/绿/蓝全部 3 种；
-//       奇数：从红/绿/蓝取 2 种（等概率排除一种）。
-//   * 操作次数按关卡数对 4 取模选择：
-//       2 mod 4：8 或 16（等概率）；
-//       0 mod 4：8/16/24/32（等概率）；
-//       奇数：8(1/4)、16(1/2)、24(1/4)。
-//   * 每次操作：先等概率选方向；1/4 上色、3/4 移动；
-//       上色时再 1/4 双面、3/4 单面，并从本关颜色集合等概率选颜色；
-//       移动时再 1/4 扩散、3/4 循环移位。
-//     上色调用 rosPaintLineColors，移动调用 rosDiffuseColors/rosCyclicShiftColors，
-//     因此和机器一样使用 enumColorMixingResults 且不另写一套形状运算。
-//     不剔除无意义操作序列（如连续两次同色上色、来回循环移位），完全按次数执行。
-//   * 随机种子与原版 freeplay 一致：root.map.seed + "/" + level；同一个存档关卡可复现。
-//   * 超出数组长度的关卡：computeNextGoal 仍使用原版的结构，但把 required 固定为 16，
-//     throughputOnly=true，reward=no_reward_freeplay；不随自由模式关卡数增长。
-// ============================================================================
-
-const ROS_REWARD_CYCLIC_SHIFTER = "reward_ros_cyclic_shifter";
-const ROS_REWARD_VIRTUAL_CYCLIC_SHIFTER = "reward_ros_virtual_cyclic_shifter";
-const ROS_REWARD_ROW_PAINTER = "reward_ros_row_painter";
-const ROS_REWARD_DOUBLE_PAINTER = "reward_ros_double_painter";
-const ROS_REWARD_VIRTUAL_ROW_PAINTER = "reward_ros_virtual_row_painter";
-const ROS_REWARD_DIFFUSER = "reward_ros_diffuser";
-const ROS_REWARD_VIRTUAL_DIFFUSER = "reward_ros_virtual_diffuser";
-const ROS_REWARD_COLOR_ANALYZER = "reward_ros_color_analyzer";
-
-const ROS_GOAL_PLACEHOLDER = "uuuuuuuuuuuuuuuu";
-
-// 蓝图消耗图形：与关卡目标/矿物无关，单独一个变量方便调整。
-// 当前先使用新图形的无色 16 格占位；需要换回原版图形时直接修改此短码。
-const ROS_BLUEPRINT_SHAPE = "uuuuuuuuuuuuuuuu";
-
-/**
- * 关卡数组：逐项注释了原版关卡名/用途，以及第 26 关起的占位解锁奖励。
- * 每项字段含义见本段顶部说明。
- */
-const ROS_LEVEL_DEFINITIONS = [
-    // 1. 原版 Circle；数量模式；奖励：切割器与垃圾桶（原版机器已隐藏，奖励先保留）。
-    {
-        shape: "CuCuCuCu",
-        required: 30,
-        reward: shapez.enumHubGoalRewards.reward_cutter_and_trash,
-        throughputOnly: false,
-    },
-    // 2. 原版 Cutter 目标；数量模式；无奖励。
-    {
-        shape: "----CuCu",
-        required: 40,
-        reward: shapez.enumHubGoalRewards.no_reward,
-        throughputOnly: false,
-    },
-    // 3. 原版 Rectangle；数量模式；奖励：平衡器。
-    {
-        shape: "RuRuRuRu",
-        required: 70,
-        reward: shapez.enumHubGoalRewards.reward_balancer,
-        throughputOnly: false,
-    },
-    // 4. 原版 RuRu----；数量模式；奖励：旋转器（原版机器已隐藏，奖励先保留）。
-    {
-        shape: "RuRu----",
-        required: 70,
-        reward: shapez.enumHubGoalRewards.reward_rotater,
-        throughputOnly: false,
-    },
-    // 5. 原版 Cu----Cu；数量模式；奖励：隧道。
-    {
-        shape: "Cu----Cu",
-        required: 170,
-        reward: shapez.enumHubGoalRewards.reward_tunnel,
-        throughputOnly: false,
-    },
-    // 6. 原版 Cu------；数量模式；奖励：上色器（原版机器已隐藏，奖励先保留）。
-    {
-        shape: "Cu------",
-        required: 270,
-        reward: shapez.enumHubGoalRewards.reward_painter,
-        throughputOnly: false,
-    },
-    // 7. 原版 CrCrCrCr；数量模式；奖励：逆时针旋转器。
-    {
-        shape: "CrCrCrCr",
-        required: 300,
-        reward: shapez.enumHubGoalRewards.reward_rotater_ccw,
-        throughputOnly: false,
-    },
-    // 8. 原版 RbRb----；数量模式；奖励：混色器（原版机器已隐藏，奖励先保留）。
-    {
-        shape: "RbRb----",
-        required: 480,
-        reward: shapez.enumHubGoalRewards.reward_mixer,
-        throughputOnly: false,
-    },
-    // 9. 原版 CpCpCpCp（混合紫色）；数量模式；奖励：合并器。
-    {
-        shape: "CpCpCpCp",
-        required: 600,
-        reward: shapez.enumHubGoalRewards.reward_merger,
-        throughputOnly: false,
-    },
-    // 10. 原版 ScScScSc；数量模式；奖励：堆叠器（原版机器已隐藏，奖励先保留）。
-    {
-        shape: "ScScScSc",
-        required: 800,
-        reward: shapez.enumHubGoalRewards.reward_stacker,
-        throughputOnly: false,
-    },
-    // 11. 原版 CgScScCg；数量模式；奖励：可串联采矿机。
-    {
-        shape: "CgScScCg",
-        required: 1000,
-        reward: shapez.enumHubGoalRewards.reward_miner_chainable,
-        throughputOnly: false,
-    },
-    // 12. 原版 CbCbCbRb:CwCwCwCw；数量模式；奖励：蓝图。
-    {
-        shape: "CbCbCbRb:CwCwCwCw",
-        required: 1000,
-        reward: shapez.enumHubGoalRewards.reward_blueprints,
-        throughputOnly: false,
-    },
-    // 13. 原版 RpRpRpRp:CwCwCwCw；数量模式；奖励：地下传送带二级。
-    {
-        shape: "RpRpRpRp:CwCwCwCw",
-        required: 3800,
-        reward: shapez.enumHubGoalRewards.reward_underground_belt_tier_2,
-        throughputOnly: false,
-    },
-    // 14. 原版 --Cg----:--Cr----；速度模式（8/秒）；奖励：传送带读取器。
-    {
-        shape: "--Cg----:--Cr----",
-        required: 8,
-        reward: shapez.enumHubGoalRewards.reward_belt_reader,
-        throughputOnly: true,
-    },
-    // 15. 原版 SrSrSrSr:CyCyCyCy；数量模式；奖励：储物仓。
-    {
-        shape: "SrSrSrSr:CyCyCyCy",
-        required: 10000,
-        reward: shapez.enumHubGoalRewards.reward_storage,
-        throughputOnly: false,
-    },
-    // 16. 原版 SrSrSrSr:CyCyCyCy:SwSwSwSw；数量模式；奖励：四向切割器（原版机器已隐藏，奖励先保留）。
-    {
-        shape: "SrSrSrSr:CyCyCyCy:SwSwSwSw",
-        required: 6000,
-        reward: shapez.enumHubGoalRewards.reward_cutter_quad,
-        throughputOnly: false,
-    },
-    // 17. 原版 CbRbRbCb:CwCwCwCw:WbWbWbWb；数量模式；奖励：双面上色器（原版机器已隐藏，奖励先保留）。
-    {
-        shape: "CbRbRbCb:CwCwCwCw:WbWbWbWb",
-        required: 20000,
-        reward: shapez.enumHubGoalRewards.reward_painter_double,
-        throughputOnly: false,
-    },
-    // 18. 原版 Sg----Sg:CgCgCgCg:--CyCy--；数量模式；奖励：180° 旋转器。
-    {
-        shape: "Sg----Sg:CgCgCgCg:--CyCy--",
-        required: 20000,
-        reward: shapez.enumHubGoalRewards.reward_rotater_180,
-        throughputOnly: false,
-    },
-    // 19. 原版 CpRpCp--:SwSwSwSw；数量模式；奖励：紧凑分流器。
-    {
-        shape: "CpRpCp--:SwSwSwSw",
-        required: 25000,
-        reward: shapez.enumHubGoalRewards.reward_splitter,
-        throughputOnly: false,
-    },
-    // 20. 原版最终游戏图形 RuCw--Cw:----Ru--；数量模式；奖励：电线上色器/拉杆。
-    {
-        shape: "RuCw--Cw:----Ru--",
-        required: 25000,
-        reward: shapez.enumHubGoalRewards.reward_wires_painter_and_levers,
-        throughputOnly: false,
-    },
-    // 21. 原版 CrCwCrCw:CwCrCwCr:CrCwCrCw:CwCrCwCr；数量模式；奖励：过滤器。
-    {
-        shape: "CrCwCrCw:CwCrCwCr:CrCwCrCw:CwCrCwCr",
-        required: 25000,
-        reward: shapez.enumHubGoalRewards.reward_filter,
-        throughputOnly: false,
-    },
-    // 22. 原版 Cg----Cr:Cw----Cw:Sy------:Cy----Cy；数量模式；奖励：恒定信号。
-    {
-        shape: "Cg----Cr:Cw----Cw:Sy------:Cy----Cy",
-        required: 25000,
-        reward: shapez.enumHubGoalRewards.reward_constant_signal,
-        throughputOnly: false,
-    },
-    // 23. 原版 CcSyCcSy:SyCcSyCc:CcSyCcSy；数量模式；奖励：显示器。
-    {
-        shape: "CcSyCcSy:SyCcSyCc:CcSyCcSy",
-        required: 25000,
-        reward: shapez.enumHubGoalRewards.reward_display,
-        throughputOnly: false,
-    },
-    // 24. 原版 CcRcCcRc:RwCwRwCw:Sr--Sw--:CyCyCyCy；数量模式；奖励：逻辑门。
-    {
-        shape: "CcRcCcRc:RwCwRwCw:Sr--Sw--:CyCyCyCy",
-        required: 25000,
-        reward: shapez.enumHubGoalRewards.reward_logic_gates,
-        throughputOnly: false,
-    },
-    // 25. 原版 Rg--Rg--:CwRwCwRw:--Rg--Rg；数量模式；奖励：虚拟处理（原版模拟机器变体已隐藏，先保留奖励）。
-    {
-        shape: "Rg--Rg--:CwRwCwRw:--Rg--Rg",
-        required: 25000,
-        reward: shapez.enumHubGoalRewards.reward_virtual_processing,
-        throughputOnly: false,
-    },
-    // 26. 新奖励：循环移位器（实体）。目标 u16/数量 50000 均为占位，后续实测调整。
-    {
-        shape: ROS_GOAL_PLACEHOLDER,
-        required: 50000,
-        reward: ROS_REWARD_CYCLIC_SHIFTER,
-        throughputOnly: false,
-    },
-    // 27. 新奖励：模拟循环移位器。目标/需求占位。
-    {
-        shape: ROS_GOAL_PLACEHOLDER,
-        required: 50000,
-        reward: ROS_REWARD_VIRTUAL_CYCLIC_SHIFTER,
-        throughputOnly: false,
-    },
-    // 28. 新奖励：行列上色器（实体，解锁默认与镜像变体）。目标/需求占位。
-    {
-        shape: ROS_GOAL_PLACEHOLDER,
-        required: 50000,
-        reward: ROS_REWARD_ROW_PAINTER,
-        throughputOnly: false,
-    },
-    // 29. 新奖励：双面上色器（行列上色器的 double 变体）。目标/需求占位。
-    {
-        shape: ROS_GOAL_PLACEHOLDER,
-        required: 50000,
-        reward: ROS_REWARD_DOUBLE_PAINTER,
-        throughputOnly: false,
-    },
-    // 30. 新奖励：模拟行列上色器。目标/需求占位。
-    {
-        shape: ROS_GOAL_PLACEHOLDER,
-        required: 50000,
-        reward: ROS_REWARD_VIRTUAL_ROW_PAINTER,
-        throughputOnly: false,
-    },
-    // 31. 新奖励：扩散器（实体）。目标/需求占位。
-    {
-        shape: ROS_GOAL_PLACEHOLDER,
-        required: 50000,
-        reward: ROS_REWARD_DIFFUSER,
-        throughputOnly: false,
-    },
-    // 32. 新奖励：模拟扩散器。目标/需求占位。
-    {
-        shape: ROS_GOAL_PLACEHOLDER,
-        required: 50000,
-        reward: ROS_REWARD_VIRTUAL_DIFFUSER,
-        throughputOnly: false,
-    },
-    // 33. 新奖励：颜色分析器。目标/需求占位。
-    {
-        shape: ROS_GOAL_PLACEHOLDER,
-        required: 50000,
-        reward: ROS_REWARD_COLOR_ANALYZER,
-        throughputOnly: false,
-    },
-];
-
-// ============================================================================
-// 以下为新增代码：四个升级项的数组化等级表
-//
-// 四个数组分别是：
-//   ROS_UPGRADE_BELT_TIERS           —— belt 升级（传送带速度）
-//   ROS_UPGRADE_MINER_TIERS          —— miner 升级（开采速度）
-//   ROS_UPGRADE_CYCLIC_SHIFTER_TIERS —— 循环移位器升级（影响循环移位器速度）
-//   ROS_UPGRADE_ROW_PAINTING_TIERS   —— 行列上色升级（影响行列/双面上色器和扩散器速度）
-//
-// 数组每一项就是该升级的一级，结构：
-//   {
-//       required: [{ shape: "需求图形的短码", amount: 数量 }, ...],
-//       improvement: 0.5, // “速度奖励”：加到 upgradeImprovements 这个倍率上的增量
-//   }
-// 说明：
-//   * 游戏速度倍率从 1 开始，每解锁一级就累加该级 improvement；例如 0.5 让倍率从
-//     1.0 → 1.5，连续两级 0.5 后是 2.0。描述文字中的 <currentMult>/<newMult>
-//     由 HUDShop 使用该累计值自动生成。
-//   * 最大等级严格等于数组长度，不额外生成、不补占位项。想增加/降低等级上限，
-//     直接向对应数组追加/删除项即可；HubGoals.canUnlockUpgrade 会在
-//     currentLevel >= tiers.length 时停止升级。
-//   * belt 与 miner 的前 7 级照搬原版固定等级（包含原版对前序需求的累加与
-//     findNiceIntegerValue 取整后的完整 required 列表），improvement 依次为
-//     [0.5, 0.5, 1, 1, 2, 1, 1]；不再带入原版自动无限填充的后续等级，也不使用
-//     原版待准备图形（preparementShape/finalGameShape）之后的无限升级。
-//   * cyclicShifter 与 rowPainting 保留此前的一级占位：required 为空、improvement=1，
-//     之后按测试直接改数组内容/追加条目即可。
-//   * 数组中的 required 是这一级的完整需求列表（游戏不会再自动累加前一级需求），
-//     因此可以自由增删每个需求图形/数量；无需改原版 generateUpgrades 的进度代码。
-// ============================================================================
-
-/**
- * belt 升级的逐级定义。当前保留原版前 7 级（非中国特殊图形分支）的完整需求与速度奖励；
- * 数组长度 = 最大等级 7，不额外填充。
- */
-const ROS_UPGRADE_BELT_TIERS = [
-    // 1级：原版 CuCuCuCu ×30；速度奖励 +0.5。
-    {
-        required: [{ shape: "CuCuCuCu", amount: 30 }],
-        improvement: 0.5,
-    },
-    // 2级：原版需求累计 CuCuCuCu ×75、--CuCu-- ×500；速度奖励 +0.5。
-    {
-        required: [
-            { shape: "CuCuCuCu", amount: 75 },
-            { shape: "--CuCu--", amount: 500 },
-        ],
-        improvement: 0.5,
-    },
-    // 3级：沿用原版取整后的累计需求；速度奖励 +1。
-    {
-        required: [
-            { shape: "CuCuCuCu", amount: 180 },
-            { shape: "--CuCu--", amount: 1200 },
-            { shape: "CpCpCpCp", amount: 1000 },
-        ],
-        improvement: 1,
-    },
-    // 4级：原版固定等级第 4 级的完整需求；速度奖励 +1。
-    {
-        required: [
-            { shape: "CuCuCuCu", amount: 440 },
-            { shape: "--CuCu--", amount: 3000 },
-            { shape: "CpCpCpCp", amount: 2500 },
-            { shape: "SrSrSrSr:CyCyCyCy", amount: 6000 },
-        ],
-        improvement: 1,
-    },
-    // 5级：原版固定等级第 5 级的完整需求；速度奖励 +2。
-    {
-        required: [
-            { shape: "CuCuCuCu", amount: 1100 },
-            { shape: "--CuCu--", amount: 7000 },
-            { shape: "CpCpCpCp", amount: 6000 },
-            { shape: "SrSrSrSr:CyCyCyCy", amount: 15000 },
-            { shape: "SrSrSrSr:CyCyCyCy:SwSwSwSw", amount: 25000 },
-        ],
-        improvement: 2,
-    },
-    // 6级：原版 preparementShape ×25000；速度奖励 +1。
-    {
-        required: [{ shape: "CpRpCp--:SwSwSwSw", amount: 25000 }],
-        improvement: 1,
-    },
-    // 7级：原版 preparementShape ×25000 + finalGameShape ×50000；速度奖励 +1。数组到此结束。
-    {
-        required: [
-            { shape: "CpRpCp--:SwSwSwSw", amount: 25000 },
-            { shape: "RuCw--Cw:----Ru--", amount: 50000 },
-        ],
-        improvement: 1,
-    },
-];
-
-/**
- * miner 升级的逐级定义。当前保留原版前 7 级的完整需求与速度奖励；
- * 数组长度 = 最大等级 7，不额外填充。
- */
-const ROS_UPGRADE_MINER_TIERS = [
-    // 1级：原版 RuRuRuRu ×300；速度奖励 +0.5。
-    {
-        required: [{ shape: "RuRuRuRu", amount: 300 }],
-        improvement: 0.5,
-    },
-    // 2级：原版累计需求 RuRuRuRu ×740、Cu------ ×800；速度奖励 +0.5。
-    {
-        required: [
-            { shape: "RuRuRuRu", amount: 740 },
-            { shape: "Cu------", amount: 800 },
-        ],
-        improvement: 0.5,
-    },
-    // 3级：原版累计需求取整结果；速度奖励 +1。
-    {
-        required: [
-            { shape: "RuRuRuRu", amount: 1800 },
-            { shape: "Cu------", amount: 2000 },
-            { shape: "ScScScSc", amount: 3500 },
-        ],
-        improvement: 1,
-    },
-    // 4级：原版第 4 级完整需求；速度奖励 +1。
-    {
-        required: [
-            { shape: "RuRuRuRu", amount: 4500 },
-            { shape: "Cu------", amount: 5000 },
-            { shape: "ScScScSc", amount: 8000 },
-            { shape: "CwCwCwCw:WbWbWbWb", amount: 23000 },
-        ],
-        improvement: 1,
-    },
-    // 5级：原版第 5 级完整需求（非中国特殊图形分支）；速度奖励 +2。
-    {
-        required: [
-            { shape: "RuRuRuRu", amount: 11000 },
-            { shape: "Cu------", amount: 12000 },
-            { shape: "ScScScSc", amount: 20000 },
-            { shape: "CwCwCwCw:WbWbWbWb", amount: 50000 },
-            { shape: "CbRbRbCb:CwCwCwCw:WbWbWbWb", amount: 50000 },
-        ],
-        improvement: 2,
-    },
-    // 6级：原版 preparementShape ×25000；速度奖励 +1。
-    {
-        required: [{ shape: "CpRpCp--:SwSwSwSw", amount: 25000 }],
-        improvement: 1,
-    },
-    // 7级：原版 preparementShape ×25000 + finalGameShape ×50000；速度奖励 +1。数组到此结束。
-    {
-        required: [
-            { shape: "CpRpCp--:SwSwSwSw", amount: 25000 },
-            { shape: "RuCw--Cw:----Ru--", amount: 50000 },
-        ],
-        improvement: 1,
-    },
-];
-
-/**
- * 循环移位器升级 cyclicShifter 的逐级定义。
- * 当前只有 1 级占位：无需求图形，速度奖励 +1（循环移位器速度倍率从 1 变 2）。
- * 直接追加对象即可增加等级上限。
- */
-const ROS_UPGRADE_CYCLIC_SHIFTER_TIERS = [
-    {
-        required: [],
-        improvement: 1,
-    },
-];
-
-/**
- * 行列上色升级 rowPainting 的逐级定义（同时影响行列上色器、双面上色器、扩散器速度）。
- * 当前只有 1 级占位：无需求图形，速度奖励 +1。直接追加对象即可增加等级上限。
- */
-const ROS_UPGRADE_ROW_PAINTING_TIERS = [
-    {
-        required: [{shape:"gccgubbugccggggg",amount:100}],
-        improvement: 1,
-    },
-];
-
-/**
- * 四个升级数组的索引；就是最终写入 getUpgrades() 的四个升级键。
- */
-const ROS_UPGRADE_TIER_ARRAYS = {
-    belt: ROS_UPGRADE_BELT_TIERS,
-    miner: ROS_UPGRADE_MINER_TIERS,
-    [ROS_UPGRADE_CYCLIC_SHIFTER]: ROS_UPGRADE_CYCLIC_SHIFTER_TIERS,
-    [ROS_UPGRADE_ROW_PAINTING]: ROS_UPGRADE_ROW_PAINTING_TIERS,
-};
-
-占位符="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAAFiUAABYlAUlSJPAAAAGHaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAAA8P3hwYWNrZXQgYmVnaW49J++7vycgaWQ9J1c1TTBNcENlaGlIenJlU3pOVGN6a2M5ZCc/Pg0KPHg6eG1wbWV0YSB4bWxuczp4PSJhZG9iZTpuczptZXRhLyI+PHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj48cmRmOkRlc2NyaXB0aW9uIHJkZjphYm91dD0idXVpZDpmYWY1YmRkNS1iYTNkLTExZGEtYWQzMS1kMzNkNzUxODJmMWIiIHhtbG5zOnRpZmY9Imh0dHA6Ly9ucy5hZG9iZS5jb20vdGlmZi8xLjAvIj48dGlmZjpPcmllbnRhdGlvbj4xPC90aWZmOk9yaWVudGF0aW9uPjwvcmRmOkRlc2NyaXB0aW9uPjwvcmRmOlJERj48L3g6eG1wbWV0YT4NCjw/eHBhY2tldCBlbmQ9J3cnPz4slJgLAAAAnUlEQVRYR+3XwQ6AIAwD0OmPN/tyPWGQDLYx1JisxxLtC57cABz0Yfa2eDsJ+D+AmdvKlRAgOk6zAGa+jUcgbkBvrNdrcQHKCID2iGgSYQaMxgFcvRdhAozG62jnUlSAdbyO5xaGgJlx76foAmbGSzzPiIDIeAkA0y2IAAqO19EQImDVuOU9ImBlNMTjAC0JSEACEvA5YMuf07Z4OycSEzzAP9yxugAAAABJRU5ErkJggg==";
-
+// 占位符="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAAFiUAABYlAUlSJPAAAAGHaVRYdFhNTDpjb20uYWRvYmUueG1wAAAAAAA8P3hwYWNrZXQgYmVnaW49J++7vycgaWQ9J1c1TTBNcENlaGlIenJlU3pOVGN6a2M5ZCc/Pg0KPHg6eG1wbWV0YSB4bWxuczp4PSJhZG9iZTpuczptZXRhLyI+PHJkZjpSREYgeG1sbnM6cmRmPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5LzAyLzIyLXJkZi1zeW50YXgtbnMjIj48cmRmOkRlc2NyaXB0aW9uIHJkZjphYm91dD0idXVpZDpmYWY1YmRkNS1iYTNkLTExZGEtYWQzMS1kMzNkNzUxODJmMWIiIHhtbG5zOnRpZmY9Imh0dHA6Ly9ucy5hZG9iZS5jb20vdGlmZi8xLjAvIj48dGlmZjpPcmllbnRhdGlvbj4xPC90aWZmOk9yaWVudGF0aW9uPjwvcmRmOkRlc2NyaXB0aW9uPjwvcmRmOlJERj48L3g6eG1wbWV0YT4NCjw/eHBhY2tldCBlbmQ9J3cnPz4slJgLAAAAnUlEQVRYR+3XwQ6AIAwD0OmPN/tyPWGQDLYx1JisxxLtC57cABz0Yfa2eDsJ+D+AmdvKlRAgOk6zAGa+jUcgbkBvrNdrcQHKCID2iGgSYQaMxgFcvRdhAozG62jnUlSAdbyO5xaGgJlx76foAmbGSzzPiIDIeAkA0y2IAAqO19EQImDVuOU9ImBlNMTjAC0JSEACEvA5YMuf07Z4OycSEzzAP9yxugAAAABJRU5ErkJggg==";
 
 // ============================================================================
 // 以下为新增代码：4×4 单层图形
@@ -2908,6 +2408,253 @@ Mod.prototype.init = function () {
     installRoSMineralGenerationSupport(this);
 };
 
+// ============================================================================
+// 以下为新增代码：关卡数组、关卡奖励解锁、蓝图图形与自由模式随机目标
+//
+// 一、关卡数组使用说明
+//   * ROS_LEVEL_DEFINITIONS 每一项就是游戏消费的一个 LevelDefinition，字段与原版一致：
+//       shape          目标图形的 16 位短码；
+//       required       数量模式的交付个数；速度模式表示“每秒需求”；
+//       reward         原版 enumHubGoalRewards 中的解锁奖励键，或下面新注册的 ROS_REWARD_*；
+//       throughputOnly false=数量关卡，true=速度关卡（原版字段名）。
+//     调整关卡设计时直接改这一项数组：形状、数量、速度/数量类型、奖励都可以改。
+//   * 前 25 项逐项照抄原版 STANDALONE_LEVELS 的图形、需求、奖励与类型（国际版/非中国
+//     特殊形状的那一支）。其中 cutter/rotater/painter/mixer/stacker/virtual_processing
+//     等奖励仍指向已被工具栏隐藏的原版机器——按要求先保留原版奖励键，后续根据测试
+//     决定是否改挂到新机器上；不要因为“机器已隐藏”就把这些奖励从数组里删掉。
+//   * 原版第 26 项是 reward_freeplay。现在改为第 26～33 项依次解锁八个之前新增的
+//     机器/变体：循环移位器、模拟循环移位器、行列上色器（默认+镜像）、双面上色器、
+//     模拟行列上色器、扩散器、模拟扩散器、颜色分析器。
+//   * 第 26 项起的目标图形先用 uuuuuuuuuuuuuuuu 占位；数量/速度类型暂填数量模式，
+//     required=50000 只是占位值，之后按实测节奏调整。数组结束后的关卡进入自由模式，
+//     自由模式目标由下方算法生成、速度固定 16 图形/秒，不再需要逐项写进数组。
+//   * 蓝图消耗图形独立放在 ROS_BLUEPRINT_SHAPE 变量中，单独注释，避免混进关卡数组。
+//
+// 二、奖励与解锁
+//   * 八个新奖励键同时注册到 enumHubGoalRewards（以及 enumHubGoalRewardsToContentUnlocked
+//     的解锁提示映射），并给 storyRewards 补齐中英文标题/描述，避免 HUDUnlockNotification
+//     读取 T.storyRewards[reward] 时为空。
+//   * 对应实体建筑的 getIsUnlocked 改为 hubGoals.isRewardUnlocked(新奖励)。
+//     行列上色器建筑在 base 或 double 任一奖励解锁后可见，其 getAvailableVariants
+//     只返回已解锁的 default/mirrored/double 变体。
+//     MetaVirtualProcessorBuilding 的三个新模拟变体各有独立奖励：
+//     getAvailableVariants 只返回已获得对应变体奖励的变体；尚未解锁任何新变体时，
+//     整个模拟处理器按钮由 getIsUnlocked 隐藏。原版奖励 reward_virtual_processing
+//     仍然存在，但不再绕过这几个新机器的解锁条件。
+//   * 新奖励只是先占住 26～33 关；具体关卡类型/需求/顺序都可以直接改数组和这里的
+//     奖励常量/解锁映射。
+//
+// 三、自由模式随机图形（超出数组长度的关卡）
+//   * 颜色按关卡数对 4 取模选择：
+//       2 mod 4：从红/绿/蓝取 1 种；
+//       0 mod 4：使用红/绿/蓝全部 3 种；
+//       奇数：从红/绿/蓝取 2 种（等概率排除一种）。
+//   * 操作次数按关卡数对 4 取模选择：
+//       2 mod 4：8 或 16（等概率）；
+//       0 mod 4：8/16/24/32（等概率）；
+//       奇数：8(1/4)、16(1/2)、24(1/4)。
+//   * 每次操作：先等概率选方向；1/4 上色、3/4 移动；
+//       上色时再 1/4 双面、3/4 单面，并从本关颜色集合等概率选颜色；
+//       移动时再 1/4 扩散、3/4 循环移位。
+//     上色调用 rosPaintLineColors，移动调用 rosDiffuseColors/rosCyclicShiftColors，
+//     因此和机器一样使用 enumColorMixingResults 且不另写一套形状运算。
+//     不剔除无意义操作序列（如连续两次同色上色、来回循环移位），完全按次数执行。
+//   * 随机种子与原版 freeplay 一致：root.map.seed + "/" + level；同一个存档关卡可复现。
+//   * 超出数组长度的关卡：computeNextGoal 仍使用原版的结构，但把 required 固定为 16，
+//     throughputOnly=true，reward=no_reward_freeplay；不随自由模式关卡数增长。
+// ============================================================================
+
+const ROS_REWARD_CYCLIC_SHIFTER = "reward_ros_cyclic_shifter";
+const ROS_REWARD_VIRTUAL_CYCLIC_SHIFTER = "reward_ros_virtual_cyclic_shifter";
+const ROS_REWARD_ROW_PAINTER = "reward_ros_row_painter";
+const ROS_REWARD_DOUBLE_PAINTER = "reward_ros_double_painter";
+const ROS_REWARD_VIRTUAL_ROW_PAINTER = "reward_ros_virtual_row_painter";
+const ROS_REWARD_DIFFUSER = "reward_ros_diffuser";
+const ROS_REWARD_VIRTUAL_DIFFUSER = "reward_ros_virtual_diffuser";
+const ROS_REWARD_COLOR_ANALYZER = "reward_ros_color_analyzer";
+
+const ROS_GOAL_PLACEHOLDER = "uuuuuuuuuuuuuuuu";
+
+// 蓝图消耗图形：与关卡目标/矿物无关，单独一个变量方便调整。
+// 当前先使用新图形的无色 16 格占位；需要换回原版图形时直接修改此短码。
+const ROS_BLUEPRINT_SHAPE = "bbbbbwwbbwwbbbbb";
+
+shapez.enumHubGoalRewardsToContentUnlocked[shapez.enumHubGoalRewards.reward_cutter_and_trash]=[[shapez.MetaTrashBuilding,shapez.defaultBuildingVariant]];
+
+/**
+ * 关卡数组：逐项注释了原版关卡名/用途，以及第 26 关起的占位解锁奖励。
+ * 每项字段含义见本段顶部说明。
+ */
+const ROS_LEVEL_DEFINITIONS = [
+    // 1. 原版 Circle；数量模式；奖励：切割器与垃圾桶（原版机器已隐藏，奖励先保留）。
+    {
+        shape: "uuuuuuuuuuuuuuuu",
+        required: 16,
+        reward: ROS_REWARD_ROW_PAINTER,
+        throughputOnly: false,
+    },
+    // 2. 原版 Cutter 目标；数量模式；无奖励。
+    {
+        shape: "gggguuuuuuuuuuuu",
+        required: 32,
+        reward: shapez.enumHubGoalRewards.reward_cutter_and_trash,
+        throughputOnly: false,
+    },
+    // 3. 原版 Rectangle；数量模式；奖励：平衡器。
+    {
+        shape: "rrrrruurruurrrrr",
+        required: 8,
+        reward: shapez.enumHubGoalRewards.reward_balancer,
+        throughputOnly: false,
+    },
+    // 4. 原版 RuRu----；数量模式；奖励：旋转器（原版机器已隐藏，奖励先保留）。
+    {
+        shape: "buubbuubbuubbuub",
+        required: 16,
+        reward: shapez.enumHubGoalRewards.reward_tunnel,
+        throughputOnly: false,
+    },
+    // 6. 原版 Cu------；数量模式；奖励：上色器（原版机器已隐藏，奖励先保留）。
+    {
+        shape: "bbbbguugguugbbbb",
+        required: 64,
+        reward: ROS_REWARD_CYCLIC_SHIFTER,
+        throughputOnly: false,
+    },
+    // 7. 原版 CrCrCrCr；数量模式；奖励：逆时针旋转器。
+    {
+        shape: "gggggggggggggggg",
+        required: 128,
+        reward: shapez.enumHubGoalRewards.reward_merger,
+        throughputOnly: false,
+    },
+    // 8. 原版 RbRb----；数量模式；奖励：混色器（原版机器已隐藏，奖励先保留）。
+    {
+        shape: "bggbbggbbggbbggb",
+        required: 256,
+        reward: shapez.enumHubGoalRewards.reward_miner_chainable,
+        throughputOnly: false,
+    },
+    // 9. 原版 CpCpCpCp（混合紫色）；数量模式；奖励：合并器。
+    {
+        shape: "rrrrrggrrggrrrrr",
+        required: 256,
+        reward: ROS_REWARD_DIFFUSER,
+        throughputOnly: false,
+    },
+    // 10. 原版 ScScScSc；数量模式；奖励：堆叠器（原版机器已隐藏，奖励先保留）。
+    {
+        shape: "bbbbbccbbccbbbbb",
+        required: 512,
+        reward: shapez.enumHubGoalRewards.reward_underground_belt_tier_2,
+        throughputOnly: false,
+    },
+    // 11. 原版 CgScScCg；数量模式；奖励：可串联采矿机。
+    {
+        shape: "urrugyyggyygurru",
+        required: 256,
+        reward: ROS_REWARD_DOUBLE_PAINTER,
+        throughputOnly: false,
+    },
+    // 12. 原版 CbCbCbRb:CwCwCwCw；数量模式；奖励：蓝图。
+    {
+        shape: ROS_BLUEPRINT_SHAPE,
+        required: 1024,
+        reward: shapez.enumHubGoalRewards.reward_blueprints,
+        throughputOnly: false,
+    },
+    // 14. 原版 --Cg----:--Cr----；速度模式（8/秒）；奖励：传送带读取器。
+    {
+        shape: "ryywryywuggcuggc",
+        required: 4,
+        reward: shapez.enumHubGoalRewards.reward_belt_reader,
+        throughputOnly: true,
+    },
+    // 15. 原版 SrSrSrSr:CyCyCyCy；数量模式；奖励：储物仓。
+    {
+        shape: "ggyyggyyccwwccww",
+        required: 1024,
+        reward: shapez.enumHubGoalRewards.reward_storage,
+        throughputOnly: false,
+    },
+    // 19. 原版 CpRpCp--:SwSwSwSw；数量模式；奖励：紧凑分流器。
+    {
+        shape: "pygbrygbrygbrygp",
+        required: 1024,
+        reward: shapez.enumHubGoalRewards.reward_splitter,
+        throughputOnly: false,
+    },
+    // 20. 原版最终游戏图形 RuCw--Cw:----Ru--；数量模式；奖励：电线上色器/拉杆。
+    {
+        shape: "ppwbrrybuugbuugb",
+        required: 1024,
+        reward: shapez.enumHubGoalRewards.reward_wires_painter_and_levers,
+        throughputOnly: false,
+    },
+    // 21. 原版 CrCwCrCw:CwCrCwCr:CrCwCrCw:CwCrCwCr；数量模式；奖励：过滤器。
+    {
+        shape: "rpwbgbcbgbcbypwb",
+        required: 1024,
+        reward: shapez.enumHubGoalRewards.reward_filter,
+        throughputOnly: false,
+    },
+    // 22. 原版 Cg----Cr:Cw----Cw:Sy------:Cy----Cy；数量模式；奖励：恒定信号。
+    {
+        shape: "burybbpwburybbpw",
+        required: 1024,
+        reward: shapez.enumHubGoalRewards.reward_constant_signal,
+        throughputOnly: false,
+    },
+    // 23. 原版 CcSyCcSy:SyCcSyCc:CcSyCcSy；数量模式；奖励：显示器。
+    {
+        shape: "yrygyrygcbcgcbcg",
+        required: 1024,
+        reward: shapez.enumHubGoalRewards.reward_display,
+        throughputOnly: false,
+    },
+    // 24. 原版 CcRcCcRc:RwCwRwCw:Sr--Sw--:CyCyCyCy；数量模式；奖励：逻辑门。
+    {
+        shape: "uwwuwwwwwwwwuwwu",
+        required: 1024,
+        reward: shapez.enumHubGoalRewards.reward_logic_gates,
+        throughputOnly: false,
+    },
+    // 27. 新奖励：模拟循环移位器。目标/需求占位。
+    {
+        shape: "bbrrccggccggbbrr",
+        required: 1024,
+        reward: ROS_REWARD_VIRTUAL_CYCLIC_SHIFTER,
+        throughputOnly: false,
+    },
+    // 30. 新奖励：模拟行列上色器。目标/需求占位。
+    {
+        shape: "bggrwwwwwwwwbggr",
+        required: 1024,
+        reward: ROS_REWARD_VIRTUAL_ROW_PAINTER,
+        throughputOnly: false,
+    },
+    // 32. 新奖励：模拟扩散器。目标/需求占位。
+    {
+        shape: "wwwbwccbwccbbbbb",
+        required: 1024,
+        reward: ROS_REWARD_VIRTUAL_DIFFUSER,
+        throughputOnly: false,
+    },
+    // 33. 新奖励：颜色分析器。目标/需求占位。
+    {
+        shape: "cgycburbburbccyc",
+        required: 1024,
+        reward: ROS_REWARD_COLOR_ANALYZER,
+        throughputOnly: false,
+    },
+    {
+        shape: "bbbbpwyrbcgurrrr",
+        required: 2048,
+        reward: shapez.enumHubGoalRewards.reward_freeplay,
+        throughputOnly: false,
+    }
+];
+
 /**
  * 把原版关卡数组替换为本 mod 的关卡数组；每项复制一遍避免外部修改字面量。
  * @param {Array} levels 原版 generateLevelDefinitions 传入的可变数组
@@ -2987,37 +2734,41 @@ function rosRegisterRoSLevelRewardTranslations(mod) {
     });
     mod.modInterface.registerTranslations("zh-CN", {
         storyRewards: {
+            [shapez.enumHubGoalRewards.reward_cutter_and_trash]:{
+                title:"垃圾桶",
+                desc:"您解锁了<strong>垃圾桶</strong>。它可以清除错误染色或不需要的图形。",
+            },
             [ROS_REWARD_CYCLIC_SHIFTER]: {
                 title: "循环移位器",
-                desc: "你解锁了<strong>循环移位器</strong>。它可以沿机器方向对 16 格图形的整行或整列进行循环移位。",
+                desc: "您解锁了<strong>循环移位器</strong>。它可以沿机器方向对 16 格图形的整行或整列进行循环移位。",
             },
             [ROS_REWARD_VIRTUAL_CYCLIC_SHIFTER]: {
                 title: "模拟循环移位器",
-                desc: "你解锁了电路层的<strong>模拟循环移位器</strong>。它可以沿机器方向对图形信号进行循环移位。",
+                desc: "您解锁了电路层的<strong>模拟循环移位器</strong>。它可以沿机器方向对图形信号进行循环移位。",
             },
             [ROS_REWARD_ROW_PAINTER]: {
                 title: "行列上色器",
-                desc: "你解锁了<strong>行列上色器</strong>及其镜像变体。它们可以按颜色输入方向为整行或整列上色。",
+                desc: "您解锁了<strong>行列上色器</strong>及其镜像变体。它们可以按颜色输入方向为整行或整列上色。",
             },
             [ROS_REWARD_DOUBLE_PAINTER]: {
                 title: "双面上色器",
-                desc: "你解锁了<strong>双面上色器</strong>变体。它可以同时为颜色输入方向上的首尾两行或两列上色。",
+                desc: "您解锁了<strong>双面上色器</strong>变体。它可以同时为颜色输入方向上的首尾两行或两列上色。",
             },
             [ROS_REWARD_VIRTUAL_ROW_PAINTER]: {
                 title: "模拟行列上色器",
-                desc: "你解锁了电路层的<strong>模拟行列上色器</strong>。它可以按颜色信号方向为整行或整列上色。",
+                desc: "您解锁了电路层的<strong>模拟行列上色器</strong>。它可以按颜色信号方向为整行或整列上色。",
             },
             [ROS_REWARD_DIFFUSER]: {
                 title: "扩散器",
-                desc: "你解锁了<strong>扩散器</strong>。它可以把每行或每列与机器方向上的相邻原行或原列混合颜色。",
+                desc: "您解锁了<strong>扩散器</strong>。它可以把每行或每列与机器方向上的相邻原行或原列混合颜色。",
             },
             [ROS_REWARD_VIRTUAL_DIFFUSER]: {
                 title: "模拟扩散器",
-                desc: "你解锁了电路层的<strong>模拟扩散器</strong>。它可以沿机器方向扩散图形信号的颜色。",
+                desc: "您解锁了电路层的<strong>模拟扩散器</strong>。它可以沿机器方向扩散图形信号的颜色。",
             },
             [ROS_REWARD_COLOR_ANALYZER]: {
                 title: "颜色分析器",
-                desc: "你解锁了<strong>颜色分析器</strong>。它可以读取 16 格图形信号左上角小格的颜色。",
+                desc: "您解锁了<strong>颜色分析器</strong>。它可以读取 16 格图形信号左上角小格的颜色。",
             },
         },
     });
@@ -3242,6 +2993,259 @@ const rosLevelsOriginalModInit = Mod.prototype.init;
 Mod.prototype.init = function () {
     rosLevelsOriginalModInit.call(this);
     installRosLevelsAndFreeplaySupport(this);
+};
+
+// ============================================================================
+// 以下为新增代码：四个升级项的数组化等级表
+//
+// 四个数组分别是：
+//   ROS_UPGRADE_BELT_TIERS           —— belt 升级（传送带速度）
+//   ROS_UPGRADE_MINER_TIERS          —— miner 升级（开采速度）
+//   ROS_UPGRADE_CYCLIC_SHIFTER_TIERS —— 循环移位器升级（影响循环移位器速度）
+//   ROS_UPGRADE_ROW_PAINTING_TIERS   —— 行列上色升级（影响行列/双面上色器和扩散器速度）
+//
+// 数组每一项就是该升级的一级，结构：
+//   {
+//       required: [{ shape: "需求图形的短码", amount: 数量 }, ...],
+//       improvement: 0.5, // “速度奖励”：加到 upgradeImprovements 这个倍率上的增量
+//   }
+// 说明：
+//   * 游戏速度倍率从 1 开始，每解锁一级就累加该级 improvement；例如 0.5 让倍率从
+//     1.0 → 1.5，连续两级 0.5 后是 2.0。描述文字中的 <currentMult>/<newMult>
+//     由 HUDShop 使用该累计值自动生成。
+//   * 最大等级严格等于数组长度，不额外生成、不补占位项。想增加/降低等级上限，
+//     直接向对应数组追加/删除项即可；HubGoals.canUnlockUpgrade 会在
+//     currentLevel >= tiers.length 时停止升级。
+//   * belt 与 miner 的前 7 级照搬原版固定等级（包含原版对前序需求的累加与
+//     findNiceIntegerValue 取整后的完整 required 列表），improvement 依次为
+//     [0.5, 0.5, 1, 1, 2, 1, 1]；不再带入原版自动无限填充的后续等级，也不使用
+//     原版待准备图形（preparementShape/finalGameShape）之后的无限升级。
+//   * cyclicShifter 与 rowPainting 保留此前的一级占位：required 为空、improvement=1，
+//     之后按测试直接改数组内容/追加条目即可。
+//   * 数组中的 required 是这一级的完整需求列表（游戏不会再自动累加前一级需求），
+//     因此可以自由增删每个需求图形/数量；无需改原版 generateUpgrades 的进度代码。
+// ============================================================================
+
+shapez.globalConfig.minerSpeedItemsPerSecond = shapez.globalConfig.beltSpeedItemsPerSecond / 4;
+
+/**
+ * belt 升级的逐级定义。当前保留原版前 7 级（非中国特殊图形分支）的完整需求与速度奖励；
+ * 数组长度 = 最大等级 7，不额外填充。
+ */
+const ROS_UPGRADE_BELT_TIERS = [
+    // 1级：原版 CuCuCuCu ×30；速度奖励 +0.5。
+    {
+        required: [
+            { shape: "uuuuuuuuuuuuuuuu", amount: 32 }
+        ],
+        improvement: 1,
+    },
+    // 2级：原版需求累计 CuCuCuCu ×75、--CuCu-- ×500；速度奖励 +0.5。
+    {
+        required: [
+            { shape: "uuuuuuuuuuuuuuuu", amount: 64 },
+            { shape: "rrrrruurruurrrrr", amount: 32 },
+        ],
+        improvement: 1,
+    },
+    // 3级：沿用原版取整后的累计需求；速度奖励 +1。
+    {
+        required: [
+            { shape: "uuuuuuuuuuuuuuuu", amount: 128 },
+            { shape: "rrrrruurruurrrrr", amount: 64 },
+            {shape:"bggbbggbbggbbggb",amount: 32},
+        ],
+        improvement: 1,
+    },
+    // 4级：原版固定等级第 4 级的完整需求；速度奖励 +1。
+    {
+        required: [
+            { shape: "uuuuuuuuuuuuuuuu", amount: 128 },
+            { shape: "rrrrruurruurrrrr", amount: 64 },
+            {shape:"bggbbggbbggbbggb",amount: 32},
+        ],
+        improvement: 1,
+    },
+    // 5级：原版固定等级第 5 级的完整需求；速度奖励 +2。
+    {
+        required: [
+            { shape: "uuuuuuuuuuuuuuuu", amount: 256 },
+            { shape: "rrrrruurruurrrrr", amount: 128 },
+            {shape:"bggbbggbbggbbggb",amount: 64},
+            {shape:"urrugyyggyygurru",amount: 32},
+        ],
+        improvement: 1,
+    },
+    // 6级：原版 preparementShape ×25000；速度奖励 +1。
+    {
+        required: [
+            { shape: "uuuuuuuuuuuuuuuu", amount: 256 },
+            { shape: "rrrrruurruurrrrr", amount: 128 },
+            {shape:"bggbbggbbggbbggb",amount: 64},
+            {shape:"urrugyyggyygurru",amount: 32},
+        ],
+        improvement: 1,
+    },
+    {
+        required: [
+            { shape: "uuuuuuuuuuuuuuuu", amount: 256 },
+            { shape: "rrrrruurruurrrrr", amount: 128 },
+            {shape:"bggbbggbbggbbggb",amount: 64},
+            {shape:"urrugyyggyygurru",amount: 32},
+            {shape:   "pygbrygbrygbrygp",amount: 32},
+        ],
+        improvement: 1,
+    },
+    {
+        required: [
+            { shape: "burybbpwburybbpw", amount: 256 },
+        ],
+        improvement: 1,
+    },    {
+        required: [
+            { shape: "burybbpwburybbpw", amount: 256 },
+            { shape: "bbrrccggccggbbrr", amount: 256 },
+        ],
+        improvement: 1,
+    },
+];
+
+/**
+ * miner 升级的逐级定义。当前保留原版前 7 级的完整需求与速度奖励；
+ * 数组长度 = 最大等级 7，不额外填充。
+ */
+const ROS_UPGRADE_MINER_TIERS = [
+    {
+        required: [
+            {shape:"bbbbpwyrbcgurrrr",amount:2048},
+        ],
+        improvement: 1,
+    },
+];
+
+/**
+ * 循环移位器升级 cyclicShifter 的逐级定义。
+ * 当前只有 1 级占位：无需求图形，速度奖励 +1（循环移位器速度倍率从 1 变 2）。
+ * 直接追加对象即可增加等级上限。
+ */
+const ROS_UPGRADE_CYCLIC_SHIFTER_TIERS = [
+    {
+        required: [
+            {shape:"bbbbguugguugbbbb",amount:128},
+        ],
+        improvement: 1,
+    },
+    {
+        required: [
+            {shape:"bbbbguugguugbbbb",amount:128},
+            {shape:"gggggggggggggggg",amount:128},
+        ],
+        improvement: 1,
+    },
+    {
+        required: [
+            {shape:"bbbbguugguugbbbb",amount:128},
+            {shape:"gggggggggggggggg",amount:128},
+            {shape: "ryywryywuggcuggc",amount:128},
+        ],
+        improvement: 1,
+    },    {
+        required: [
+            {shape:"bbbbguugguugbbbb",amount:128},
+            {shape:"gggggggggggggggg",amount:128},
+            {shape: "ryywryywuggcuggc",amount:128},
+            {shape: "ppwbrrybuugbuugb",amount:128},
+        ],
+        improvement: 1,
+    }, {
+        required: [
+            {shape:"bbbbguugguugbbbb",amount:128},
+            {shape:"gggggggggggggggg",amount:128},
+            {shape: "ryywryywuggcuggc",amount:128},
+            {shape: "ppwbrrybuugbuugb",amount:128},
+            {shape: "yrygyrygcbcgcbcg",amount:128},
+        ],
+        improvement: 1,
+    }, {
+        required: [
+            {shape:"bggrwwwwwwwwbggr",amount:128},
+        ],
+        improvement: 1,
+    },
+];
+
+/**
+ * 行列上色升级 rowPainting 的逐级定义（同时影响行列上色器、双面上色器、扩散器速度）。
+ * 当前只有 1 级占位：无需求图形，速度奖励 +1。直接追加对象即可增加等级上限。
+ */
+const ROS_UPGRADE_ROW_PAINTING_TIERS = [
+    {
+        required: [
+            {shape:"gggguuuuuuuuuuuu",amount:64},
+        ],
+        improvement: 1,
+    },
+    {
+        required: [
+            {shape:"gggguuuuuuuuuuuu",amount:128},
+            {shape:"buubbuubbuubbuub",amount:64},
+        ],
+        improvement: 1,
+    },
+    {
+        required: [
+            {shape:"gggguuuuuuuuuuuu",amount:256},
+            {shape:"buubbuubbuubbuub",amount:128},
+            {shape:"bbbbbccbbccbbbbb",amount:64},
+        ],
+        improvement: 1,
+    },
+    {
+        required: [
+            {shape:"gggguuuuuuuuuuuu",amount:256},
+            {shape:"buubbuubbuubbuub",amount:128},
+            {shape:"bbbbbccbbccbbbbb",amount:64},
+            {shape:  "ggyyggyyccwwccww",amount:64},
+        ],
+        improvement: 1,
+    },    {
+        required: [
+            {shape:"gggguuuuuuuuuuuu",amount:256},
+            {shape:"buubbuubbuubbuub",amount:128},
+            {shape:"bbbbbccbbccbbbbb",amount:64},
+            {shape:  "ggyyggyyccwwccww",amount:64},
+            {shape:  "rpwbgbcbgbcbypwb",amount:64},
+        ],
+        improvement: 1,
+    }, {
+        required: [
+            {shape:"uwwuwwwwwwwwuwwu",amount:256},
+        ],
+        improvement: 1,
+    },{
+        required: [
+            {shape:"uwwuwwwwwwwwuwwu",amount:256},
+            {shape:"wwwbwccbwccbbbbb",amount:256},
+        ],
+        improvement: 1,
+    },{
+        required: [
+            {shape:"uwwuwwwwwwwwuwwu",amount:256},
+            {shape:"wwwbwccbwccbbbbb",amount:256},
+            {shape:"cgycburbburbccyc",amount:256},
+        ],
+        improvement: 1,
+    },
+];
+
+/**
+ * 四个升级数组的索引；就是最终写入 getUpgrades() 的四个升级键。
+ */
+const ROS_UPGRADE_TIER_ARRAYS = {
+    belt: ROS_UPGRADE_BELT_TIERS,
+    miner: ROS_UPGRADE_MINER_TIERS,
+    [ROS_UPGRADE_CYCLIC_SHIFTER]: ROS_UPGRADE_CYCLIC_SHIFTER_TIERS,
+    [ROS_UPGRADE_ROW_PAINTING]: ROS_UPGRADE_ROW_PAINTING_TIERS,
 };
 
 /**
