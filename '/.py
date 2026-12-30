@@ -7,6 +7,7 @@ errors or inefficient implementations.
 """
 lazy import struct
 lazy from contextlib import suppress
+lazy from random import choice
 
 
 def fout(x):
@@ -23,7 +24,7 @@ def fout(x):
             x>>=3
         print(flush=False)
     # 这里颜色控制字符在下一行，并不优雅，但我宁愿写一行注释也不想改:)
-    print("\x1B[0m",end="",flush=False)
+    print(end="\x1B[0m",flush=False)
     return print
 
 with open(".+", "rb") as f:
@@ -39,6 +40,10 @@ if __name__=="__main__":
             p[k]=v
     while True:
         s=input().strip()
+        if not s:
+            x=choice(list(p.keys()))
+            fout(x)(f"{x}\n")
+            continue
         try:
             x=int(s)
         except ValueError:
