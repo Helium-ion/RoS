@@ -39,7 +39,7 @@ int main(){
             // };
             continue;
         };
-        for(auto const f:shape::standard_operation_handlers){
+        for(auto const f:shape::standard_operation_handles){
             auto y=x;
             (y.*f)();
             if(s.contains(y)){

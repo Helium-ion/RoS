@@ -202,7 +202,7 @@ inline namespace shapez{
         };
 
     public:
-        static constexpr auto standard_operation_handlers=[]<void (shape::*...operations)(shape_t) noexcept> consteval{
+        static constexpr auto standard_operation_handles=[]<void (shape::*...operations)(shape_t) noexcept> consteval{
             return ::std::array{
                 &shape::shl,
                 &shape::shr,
