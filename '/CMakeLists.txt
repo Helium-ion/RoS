@@ -10,9 +10,9 @@ add_compile_options(-fcontracts -fcontract-evaluation-semantic=ignore)
 add_executable(RoS .cpp .hpp)
 
 target_compile_definitions(RoS PUBLIC
-        MAX_STEP=24
+        MAX_STEP=256
         EXPORT_PATH
-#        USING_COLOR_R
+        USING_COLOR_R
         USING_COLOR_G
-        USING_COLOR_B
+#        USING_COLOR_B
 )
