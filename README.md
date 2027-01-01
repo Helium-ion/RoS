@@ -1,5 +1,6 @@
 # RoS
-一个[shapez](https://github.com/tobspr-games/shapez.io) mod。
+一个[shapez](https://github.com/tobspr-games/shapez.io) mod。  
+增加了一种以类似经典游戏`2048`的进行操作的图形，整体难度较高。
 
 ---
 
